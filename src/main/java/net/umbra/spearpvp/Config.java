@@ -9,14 +9,18 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Properties;
 
-/** Tiny config file: config/umbra-spear-pvp.properties */
+/** Config file: config/umbra-spear-pvp.properties. Every setting is separate. */
 public final class Config {
-    public static final int MIN_DELAY = 1;
-    public static final int MAX_DELAY = 100;
-    public static final int DEFAULT_DELAY = 3;
+    public static final int MAX_TICKS = 100;
 
-    /** Delay in ticks between every step (switch, jab, switch back). 1 tick = 0.05 s. */
-    public static int delay = DEFAULT_DELAY;
+    /** Ticks to wait before switching to the spear. */
+    public static int switchDelay = 0;
+    /** Ticks to wait after switching and before the hit. */
+    public static int hitDelay = 0;
+    /** Ticks to wait after the hit and before switching back. */
+    public static int restoreDelay = 0;
+    /** Minimum attack-bar charge (0-100 %) needed before the hit. 0 = don't wait for the bar. */
+    public static int chargePercent = 0;
 
     private Config() {}
 
@@ -24,8 +28,16 @@ public final class Config {
         return FabricLoader.getInstance().getConfigDir().resolve("umbra-spear-pvp.properties");
     }
 
-    public static int clamp(int v) {
-        return Math.max(MIN_DELAY, Math.min(MAX_DELAY, v));
+    public static int clamp(int v, int max) {
+        return Math.max(0, Math.min(max, v));
+    }
+
+    private static int read(Properties p, String key, int max) {
+        try {
+            return clamp(Integer.parseInt(p.getProperty(key, "0").trim()), max);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     public static void load() {
@@ -37,18 +49,23 @@ public final class Config {
         try (InputStream in = Files.newInputStream(f)) {
             Properties p = new Properties();
             p.load(in);
-            delay = clamp(Integer.parseInt(p.getProperty("delay_ticks", String.valueOf(DEFAULT_DELAY)).trim()));
-        } catch (IOException | NumberFormatException e) {
+            switchDelay = read(p, "switch_delay_ticks", MAX_TICKS);
+            hitDelay = read(p, "hit_delay_ticks", MAX_TICKS);
+            restoreDelay = read(p, "restore_delay_ticks", MAX_TICKS);
+            chargePercent = read(p, "attack_charge_percent", 100);
+        } catch (IOException e) {
             UmbraSpearClient.LOGGER.warn("Could not read config, using defaults", e);
-            delay = DEFAULT_DELAY;
         }
     }
 
     public static void save() {
         Properties p = new Properties();
-        p.setProperty("delay_ticks", String.valueOf(clamp(delay)));
+        p.setProperty("switch_delay_ticks", String.valueOf(clamp(switchDelay, MAX_TICKS)));
+        p.setProperty("hit_delay_ticks", String.valueOf(clamp(hitDelay, MAX_TICKS)));
+        p.setProperty("restore_delay_ticks", String.valueOf(clamp(restoreDelay, MAX_TICKS)));
+        p.setProperty("attack_charge_percent", String.valueOf(clamp(chargePercent, 100)));
         try (OutputStream out = Files.newOutputStream(file())) {
-            p.store(out, "Umbra Spear PvP (delay in ticks, 1-100)");
+            p.store(out, "Umbra Spear PvP (ticks 0-100, charge percent 0-100, 0 = off)");
         } catch (IOException e) {
             UmbraSpearClient.LOGGER.warn("Could not save config", e);
         }

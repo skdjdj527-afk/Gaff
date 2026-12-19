@@ -1,7 +1,5 @@
 package net.umbra.spearpvp;
 
-import com.mojang.blaze3d.platform.InputConstants;
-import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.Holder;
@@ -11,83 +9,75 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.item.enchantment.Enchantments;
+import net.umbra.spearpvp.mixin.MinecraftAccessor;
+import net.umbra.spearpvp.mixin.MultiPlayerGameModeAccessor;
 
 /**
- * One lunge cycle:  switch to best Lunge spear -> wait -> jab -> wait -> switch back -> wait.
- * Every wait is Config.delay ticks. A new cycle only starts after the previous one finished.
+ * One lunge cycle, every step has its own setting:
+ *
+ *   wait(switchDelay) -> SWITCH to best Lunge spear -> wait(hitDelay)
+ *   -> [wait for attack bar >= chargePercent] -> HIT (jab in the air)
+ *   -> wait(restoreDelay) -> SWITCH BACK
+ *
+ * With every setting at 0 the whole cycle runs inside a single tick.
+ * The spear must already be in the hotbar; no empty slot is needed.
  */
 public final class SpearLunger {
     private static final int HOTBAR = 9;
-    private static final int MIN_FOOD = 6; // Lunge needs at least 6 hunger points
+    private static final int MIN_FOOD = 6;          // Lunge needs at least 6 hunger points
+    private static final int MAX_CHARGE_WAIT = 200; // safety: never wait more than 10 s for the bar
 
-    private static final int S_SWITCHED = 1;  // on the spear, waiting to jab
-    private static final int S_JABBED = 2;    // jabbed, waiting to switch back
-    private static final int S_RESTORED = 3;  // switched back, waiting to finish
+    private static final int STEP_SWITCH = 0;
+    private static final int STEP_HIT = 1;
+    private static final int STEP_RESTORE = 2;
 
     private static boolean running;
-    private static int state;
+    private static int step;
     private static int wait;
     private static int original;
     private static int target;
+    private static int chargeWaited;
 
     private SpearLunger() {}
 
     public static void reset() {
         running = false;
-        state = 0;
+        step = STEP_SWITCH;
         wait = 0;
+        chargeWaited = 0;
     }
 
     public static void tick(Minecraft mc, boolean want) {
         LocalPlayer p = mc.player;
-        if (p == null || mc.level == null || mc.screen != null || p.isDeadOrDying()) {
+        if (p == null || mc.level == null || mc.gameMode == null || mc.screen != null || p.isDeadOrDying()) {
             abortAndRestore(mc);
             return;
         }
 
         if (!running) {
-            if (want) start(mc, p);
-            return;
-        }
-
-        Inventory inv = p.getInventory();
-        int sel = inv.getSelectedSlot();
-        int expected = (state == S_RESTORED) ? original : target;
-        if (sel != expected) {
-            // The player changed slot by hand: stop, don't fight them.
-            reset();
-            return;
-        }
-
-        if (wait > 0) {
-            wait--;
-            return;
-        }
-
-        switch (state) {
-            case S_SWITCHED -> {
-                if (lungeLevel(mc, inv.getItem(sel)) <= 0 || !canLunge(p)) {
-                    abortAndRestore(mc);
-                    return;
-                }
-                clickAttack(mc);
-                wait = Config.delay - 1;
-                state = S_JABBED;
+            if (!want || !begin(mc, p)) return;
+            if (wait > 0) return; // switch delay > 0: first step runs on a later tick
+        } else {
+            // The player changed slot by hand between ticks: stop, don't fight them.
+            int expected = (step == STEP_SWITCH) ? original : target;
+            if (p.getInventory().getSelectedSlot() != expected) {
+                reset();
+                return;
             }
-            case S_JABBED -> {
-                if (original != target) {
-                    inv.setSelectedSlot(original);
-                }
-                wait = Config.delay - 1;
-                state = S_RESTORED;
+        }
+
+        for (int guard = 0; running && guard < 16; guard++) {
+            if (wait > 0) {
+                wait--;
+                if (wait > 0) return;
             }
-            case S_RESTORED -> reset();
-            default -> reset();
+            if (runStep(mc, p)) return; // true = come back next tick
+            if (wait > 0) return;
         }
     }
 
-    private static void start(Minecraft mc, LocalPlayer p) {
-        if (!canLunge(p)) return;
+    private static boolean begin(Minecraft mc, LocalPlayer p) {
+        if (!canLunge(p)) return false;
 
         Inventory inv = p.getInventory();
         int best = -1;
@@ -99,32 +89,77 @@ public final class SpearLunger {
                 best = i;
             }
         }
-        if (best < 0) return;
+        if (best < 0) return false;
 
         original = inv.getSelectedSlot();
         target = best;
+        step = STEP_SWITCH;
+        wait = Config.switchDelay;
+        chargeWaited = 0;
         running = true;
+        return true;
+    }
 
-        if (target != original) {
-            inv.setSelectedSlot(target);
-            state = S_SWITCHED;
-            wait = Config.delay - 1;
-        } else {
-            clickAttack(mc);
-            state = S_JABBED;
-            wait = Config.delay - 1;
+    /** @return true if we must wait for the next tick before running the next step. */
+    private static boolean runStep(Minecraft mc, LocalPlayer p) {
+        Inventory inv = p.getInventory();
+        switch (step) {
+            case STEP_SWITCH -> {
+                if (target != original) {
+                    selectSlot(mc, inv, target);
+                }
+                step = STEP_HIT;
+                wait = Config.hitDelay;
+                return false;
+            }
+            case STEP_HIT -> {
+                if (lungeLevel(mc, inv.getItem(inv.getSelectedSlot())) <= 0 || !canLunge(p)) {
+                    step = STEP_RESTORE;
+                    wait = 0;
+                    return false;
+                }
+                if (Config.chargePercent > 0
+                        && chargeWaited < MAX_CHARGE_WAIT
+                        && p.getAttackStrengthScale(0.0F) < Config.chargePercent / 100.0F) {
+                    chargeWaited++;
+                    return true;
+                }
+                attack(mc);
+                step = STEP_RESTORE;
+                wait = Config.restoreDelay;
+                return false;
+            }
+            default -> {
+                if (inv.getSelectedSlot() != original) {
+                    selectSlot(mc, inv, original);
+                }
+                reset();
+                return false;
+            }
         }
     }
 
     private static void abortAndRestore(Minecraft mc) {
-        if (running && mc.player != null) {
+        if (running && mc.player != null && mc.gameMode != null) {
             Inventory inv = mc.player.getInventory();
-            if ((state == S_SWITCHED || state == S_JABBED)
-                    && inv.getSelectedSlot() == target && original != target) {
-                inv.setSelectedSlot(original);
+            if (step != STEP_SWITCH && inv.getSelectedSlot() == target && original != target) {
+                selectSlot(mc, inv, original);
             }
         }
         reset();
+    }
+
+    /** Selects the slot and tells the server immediately. */
+    private static void selectSlot(Minecraft mc, Inventory inv, int slot) {
+        inv.setSelectedSlot(slot);
+        ((MultiPlayerGameModeAccessor) (Object) mc.gameMode).umbra$syncSelectedSlot();
+    }
+
+    /** Runs the game's own left-click action, ignoring the forced delay after an air swing. */
+    private static void attack(Minecraft mc) {
+        MinecraftAccessor acc = (MinecraftAccessor) (Object) mc;
+        acc.umbra$setMissTime(0);
+        acc.umbra$startAttack();
     }
 
     private static boolean canLunge(LocalPlayer p) {
@@ -139,10 +174,5 @@ public final class SpearLunger {
                 .lookupOrThrow(Registries.ENCHANTMENT)
                 .getOrThrow(Enchantments.LUNGE);
         return EnchantmentHelper.getItemEnchantmentLevel(lunge, stack);
-    }
-
-    /** Simulates one click of the attack key, so the game runs its normal jab logic. */
-    private static void clickAttack(Minecraft mc) {
-        KeyMapping.click(InputConstants.getKey(mc.options.keyAttack.saveString()));
     }
 }

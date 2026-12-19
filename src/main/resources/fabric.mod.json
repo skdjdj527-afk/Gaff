@@ -3,7 +3,7 @@
   "id": "umbra-spear-pvp",
   "version": "${version}",
   "name": "Umbra Spear PvP",
-  "description": "One key (default G): switch to your best Lunge spear, jab, switch back. Hold to repeat. Delay is adjustable in game (key H).",
+  "description": "One key (default G): switch to your best Lunge spear, hit, switch back. Separate settings for switch delay, hit delay, switch-back delay and attack bar charge (key H / Mod Menu).",
   "authors": ["Umbra Mods"],
   "license": "CC0-1.0",
   "icon": "assets/umbra-spear-pvp/icon.png",
@@ -12,6 +12,7 @@
     "client": ["net.umbra.spearpvp.UmbraSpearClient"],
     "modmenu": ["net.umbra.spearpvp.UmbraModMenu"]
   },
+  "mixins": ["umbra-spear-pvp.mixins.json"],
   "depends": {
     "fabricloader": ">=0.18.1",
     "minecraft": "~1.21.11",
